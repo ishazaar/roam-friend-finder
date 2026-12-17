@@ -1,3 +1,4 @@
+import { privateClient } from "../app/private.js";
 // Deployment gate. Exercise the real storage provider in a unique temporary
 // namespace. No real accounts or live database objects are read or modified.
 import * as blob from "@vercel/blob";
@@ -44,11 +45,16 @@ const provider = {
 };
 let cookie;
 const account = { user: "test_user", password: randomUUID() };
-async function run(op, data = {}) {
-  const r = await dispatch({ op, ...data }, cookie, (write, fn) =>
+const device = privateClient(async (packet) => {
+  const r = await dispatch(packet, cookie, (write, fn) =>
     withStore(write, fn, provider),
   );
   if (r.newCookie !== undefined) cookie = r.newCookie;
+  delete r.newCookie;
+  return r;
+});
+async function run(op, data = {}) {
+  const r = await device.request({ op, ...data });
   log(op, r.me ? "profile loaded" : r.signin ? "signed out" : "pending");
   return r;
 }

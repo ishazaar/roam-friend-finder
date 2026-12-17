@@ -174,6 +174,7 @@ function style(m, dark, three) {
 }
 export default function MapView({
   demo,
+  online,
   pins,
   now,
   focus,
@@ -279,34 +280,45 @@ export default function MapView({
         el.current.className = "basemap";
         m = L.map(el.current, {
           zoomControl: false,
-          attributionControl: true,
+          attributionControl: online,
+          minZoom: 2,
+          maxZoom: 20,
         }).setView(
           p ? [p.lat, p.lng] : yx(latest.current.position || start),
           z || 15,
         );
-        const t = L.tileLayer(
-          "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-          {
-            maxZoom: 19,
-            attribution:
-              '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-          },
-        ).addTo(m);
-        t.on("tileerror", () =>
-          setWarn("Map tiles unavailable. Check your connection."),
-        );
-        t.on("tileload", () => setWarn(""));
+        if (!online) {
+          // A local projection and scale with no requests to any tile server.
+          L.control.scale({ imperial: false, position: "bottomleft" }).addTo(m);
+          const grid = L.gridLayer({ tileSize: 180 });
+          grid.createTile = () => L.DomUtil.create("div", "privacy-grid");
+          grid.addTo(m);
+        } else {
+          const t = L.tileLayer(
+            "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+            {
+              maxZoom: 19,
+              attribution:
+                '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+            },
+          ).addTo(m);
+          t.on("tileerror", () =>
+            setWarn("Map tiles unavailable. Check your connection."),
+          );
+          t.on("tileload", () => setWarn(""));
+        }
         m.on("move zoom resize", move);
         m.on("click", (e) => click(e.latlng));
         api.current = m;
         setMode("flat");
-        set3(false);
+        if (online) set3(false);
         move();
       } catch {
         setWarn("Unable to load map. Please reconnect and reload.");
       }
     };
     (async () => {
+      if (!online) return fallback();
       try {
         await loadScript("maplibre-gl");
         if (done) return;
@@ -355,9 +367,9 @@ export default function MapView({
       path.current = null;
       api.current = null;
     };
-  }, [demo]);
+  }, [demo, online]);
   useEffect(() => {
-    if (!focus) return;
+    if (!focus || mode === "init") return;
     const m = api.current;
     if (demo) {
       const c = cam.current;

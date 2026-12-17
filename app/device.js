@@ -1,6 +1,26 @@
 import { useRef, useState, useEffect } from "react";
 import { distance, smooth } from "../lib/shared";
-export function useDevice(tell, center) {
+export function useDevice(tell, center, labels = false) {
+  const allowLabels = useRef(false),
+    lookup = useRef(null),
+    motionFn = useRef();
+  allowLabels.current = labels;
+  function stopLabels() {
+    allowLabels.current = false;
+    lookup.current?.abort();
+    lastGeo.current = null;
+    last.current = 0;
+    if (latest.current?.label) {
+      const { label, ...clean } = latest.current;
+      latest.current = clean;
+      setFix(clean);
+    }
+  }
+  useEffect(() => {
+    if (!labels) stopLabels();
+    else if (latest.current) resolveLabel(latest.current, gen.current);
+  }, [labels]);
+
   const [fix, setFix] = useState(null),
     [tracking, setTracking] = useState(false),
     [pending, setPending] = useState(false);
@@ -20,7 +40,11 @@ export function useDevice(tell, center) {
     setPending(false);
     latest.current = null;
     setFix(null);
-    window.removeEventListener("devicemotion", motion);
+    lookup.current?.abort();
+    lastGeo.current = null;
+    last.current = 0;
+    if (motionFn.current)
+      window.removeEventListener("devicemotion", motionFn.current);
   }
   useEffect(() => () => reset(), []);
   function motion(e) {
@@ -29,6 +53,7 @@ export function useDevice(tell, center) {
   }
   async function resolveLabel(p, g) {
     if (
+      !allowLabels.current ||
       ongoing.current ||
       p.acc > 45 ||
       (lastGeo.current && distance(lastGeo.current, p) < 45) ||
@@ -37,6 +62,9 @@ export function useDevice(tell, center) {
       return;
     ongoing.current = true;
     last.current = Date.now();
+    const abort = new AbortController();
+    lookup.current = abort;
+    const timeout = setTimeout(() => abort.abort(), 7000);
     try {
       const res = await fetch(
         "https://photon.komoot.io/reverse?lat=" +
@@ -44,7 +72,12 @@ export function useDevice(tell, center) {
           "&lon=" +
           p.lon.toFixed(5) +
           "&limit=4",
-        { signal: AbortSignal.timeout(7000) },
+        {
+          signal: abort.signal,
+          cache: "no-store",
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+        },
       );
       const list = (await res.json()).features || [];
       let pick = list
@@ -58,6 +91,8 @@ export function useDevice(tell, center) {
         .filter((f) => f.name && f.d < Math.max(40, p.acc + 16))
         .sort((a, b) => a.d - b.d)[0];
       if (
+        allowLabels.current &&
+        !abort.signal.aborted &&
         gen.current === g &&
         latest.current &&
         distance(latest.current, p) < 45 &&
@@ -69,6 +104,7 @@ export function useDevice(tell, center) {
       }
     } catch {
     } finally {
+      clearTimeout(timeout);
       ongoing.current = false;
     }
   }
@@ -93,6 +129,7 @@ export function useDevice(tell, center) {
       .getBattery?.()
       .then((b) => (battery.current = b))
       .catch(() => {});
+    motionFn.current = motion;
     if (window.DeviceMotionEvent) {
       if (typeof DeviceMotionEvent.requestPermission === "function")
         DeviceMotionEvent.requestPermission()
@@ -126,7 +163,12 @@ export function useDevice(tell, center) {
         latest.current,
         Date.now() - steps.current < 2500,
       );
-      if (lastGeo.current && distance(p, lastGeo.current) < 45 && p.acc <= 45)
+      if (
+        allowLabels.current &&
+        lastGeo.current &&
+        distance(p, lastGeo.current) < 45 &&
+        p.acc <= 45
+      )
         p.label = lastGeo.current.label;
       latest.current = p;
       setFix(p);
@@ -167,7 +209,7 @@ export function useDevice(tell, center) {
         navigator.geolocation.getCurrentPosition(handle, failed, opts);
     }, 20000);
   }
-  return { fix, locate, reset, tracking, pending };
+  return { fix, locate, reset, tracking, pending, stopLabels };
 }
 export async function request(x) {
   const signing = x.op === "signup" || x.op === "login";

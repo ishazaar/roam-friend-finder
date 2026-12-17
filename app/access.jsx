@@ -63,8 +63,8 @@ export default function Access({
         <h2>{signup ? "Create your account" : "Welcome back"}</h2>
         <p>
           {signup
-            ? "Your location stays private until you share it."
-            : "Log in to see your friends on the map."}
+            ? "Save your password. It unlocks your encrypted data."
+            : "Log in to unlock your private map."}
         </p>
       </div>
       <div className="access-tabs" role="group" aria-label="Account options">

@@ -65,7 +65,10 @@ import {
 import { QRCodeSVG } from "qrcode.react";
 import MapView, { Act, Face, sites, demoPoint, loadScript } from "./maps";
 import { active, distance, formatDistance as fmt, age } from "../lib/shared";
-import { useDevice, picture, request } from "./device";
+import { useDevice, picture, request as transport } from "./device";
+import { privateClient } from "./private";
+const client = privateClient(transport);
+const request = client.request;
 const none = { friends: [], events: [] };
 const sample = [
   ["Maya Patel", 0, 0.342, 0.36, "City College", "Walking", 4.7, 85],
@@ -184,7 +187,101 @@ export default function Roam() {
     [checkAt, due] = useState(""),
     [auth, setAuth] = useState(""),
     [groupId, setGroup] = useState(""),
-    [native, setNative] = useState(false);
+    [native, setNative] = useState(false),
+    [onlineMap, setOnlineMap] = useState(false),
+    [labels, setLabels] = useState(false),
+    [sosPosition, includePosition] = useState(false),
+    [deleting, delError] = useState(""),
+    [isolated, isolate] = useState(false),
+    [pendingStop, setPendingStop] = useState("");
+  const queuedStop = useRef("");
+  const external = useRef(new Set()),
+    activeId = useRef(null);
+  const hidden = demo ? ghost : state.me?.ghost;
+  const privateMode = !!hidden || isolated;
+  function offlineMaps() {
+    setOnlineMap(false);
+    setLabels(false);
+    device.stopLabels();
+    routeSeq.current++;
+    setRoute(null);
+    setResults(null);
+    for (const ctrl of external.current) ctrl.abort();
+    external.current.clear();
+  }
+  async function outside(url) {
+    if (privateMode) throw Error("Ghost mode blocks online services.");
+    const c = new AbortController();
+    external.current.add(c);
+    const timer = setTimeout(() => c.abort(), 10000);
+    try {
+      const response = await fetch(url, {
+        signal: c.signal,
+        cache: "no-store",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+      });
+      if (!response.ok) throw Error("Unexpected response");
+      return await response.json();
+    } finally {
+      clearTimeout(timer);
+      external.current.delete(c);
+    }
+  }
+  function forgetDevice() {
+    queuedStop.current = "";
+    setPendingStop("");
+    isolate(false);
+    device.reset();
+    clearTrack();
+    offlineMaps();
+    for (const k of ["roamMode", "roamGPS", "roamRead"])
+      localStorage.removeItem(k);
+    setPoint(null);
+    center(null);
+    local([]);
+    seen.current = null;
+    nearRef.current.clear();
+    setItem(null);
+    type("");
+    search("");
+    choose([]);
+    setAvatar("0");
+    setName("");
+    setCode("");
+    found(null);
+    select(null);
+    say("");
+    setFilter("");
+    setGroup("");
+    activeId.current = null;
+  }
+  async function erase(event) {
+    event.preventDefault();
+    if (lock.current) return;
+    const form = new FormData(event.currentTarget);
+    lock.current = true;
+    order.current++;
+    wait(true);
+    delError("");
+    try {
+      const reply = await request({
+        op: "deleteAccount",
+        confirm: form.get("confirm"),
+        password: form.get("password"),
+      });
+      if (!reply.deleted) throw Error("Please sign in again.");
+      localStorage.removeItem("stop-" + activeId.current);
+      forgetDevice();
+      localStorage.roamSignedOut = String(Date.now());
+      location.replace("/");
+    } catch (err) {
+      delError(err.message);
+    } finally {
+      lock.current = false;
+      wait(false);
+    }
+  }
   const toast = useRef(),
     order = useRef(0),
     seen = useRef(null),
@@ -199,8 +296,10 @@ export default function Roam() {
     clearTimeout(toast.current);
     toast.current = setTimeout(() => say(""), 4700);
   }
-  const device = useDevice(tell, (p) =>
-    center({ ...p, zoom: p.acc > 600 ? 13 : p.acc > 100 ? 15 : 17 }),
+  const device = useDevice(
+    tell,
+    (p) => center({ ...p, zoom: p.acc > 600 ? 13 : p.acc > 100 ? 15 : 17 }),
+    labels && !privateMode && !demo,
   );
   const me = demo ? demoMe : state.me || blank,
     self = demo ? { ...demoSelf, t: now } : device.fix,
@@ -244,15 +343,26 @@ export default function Roam() {
   const friend = friends.find((p) => p.id === selected),
     contact = selected === me.id ? myPin : friend;
   const pins = [...filtered.filter((p) => p.fix), ...(self ? [myPin] : [])];
-  const events = demo ? [] : state.events || [],
+  const events = demo
+      ? []
+      : (state.events || []).map((e) =>
+          e.body.fix && e.until <= now
+            ? { ...e, body: { text: e.body.text } }
+            : e,
+        ),
     direct = events.filter((e) => e.receiver === me.id),
-    alerts = [...localEvents, ...direct].sort((a, b) => b.at - a.at);
+    alerts = [
+      ...localEvents.filter(
+        (e) => !demo && friends.some((f) => f.id === e.sender && f.fix),
+      ),
+      ...direct,
+    ].sort((a, b) => b.at - a.at);
   const unread = alerts.filter((e) => e.at > lastRead).length + requests.length,
     sharing = !demo && me.expires > now && me.sharing.length > 0;
-  const hidden = demo ? ghost : me.ghost;
+
   const authOpen = screen === "auth" || screen === "signup";
   function close() {
-    if (authOpen && lock.current) return;
+    if ((authOpen || screen === "delete") && lock.current) return;
     setAuthError("");
     show("");
     setOpen(false);
@@ -263,7 +373,57 @@ export default function Roam() {
   function setMatch(p) {
     found(p);
   }
+  useEffect(() => {
+    if (privateMode) {
+      offlineMaps();
+      if (!demo) {
+        device.reset();
+        localStorage.roamGPS = "0";
+      }
+    }
+  }, [privateMode]);
+  useEffect(() => {
+    if (demo) return;
+    const stale = (p) =>
+      !!p &&
+      ((p.eventId &&
+        (!events.some((e) => e.id === p.eventId && e.body.fix) ||
+          p.expires <= now)) ||
+        (p.friendId &&
+          !friends.some(
+            (f) => f.id === p.friendId && f.fix && f.until === p.until,
+          )));
+    if (stale(route?.to)) {
+      routeSeq.current++;
+      setRoute(null);
+      if (screen === "route") close();
+    }
+    if (stale(point)) {
+      setPoint(null);
+      if (screen === "point") close();
+    }
+    if (stale(item)) {
+      setItem(null);
+      if (screen === "place") close();
+    }
+    if (stale(focus)) center(null);
+  }, [state, now, route, point, demo]);
   function refresh(s) {
+    if (activeId.current && activeId.current !== s.me?.id) {
+      forgetDevice();
+      setDemo(!s.me);
+      show(s.me ? "" : "auth");
+    }
+    activeId.current = s.me?.id;
+    if (s.me) {
+      const pending = localStorage.getItem("stop-" + s.me.id);
+      if (pending === "ghost" || pending === "stop") {
+        queuedStop.current = pending;
+        setPendingStop(pending);
+        if (pending === "ghost") isolate(true);
+      }
+    }
+
     signedIn.current = !!s.me;
     setState(s);
     error(false);
@@ -279,13 +439,22 @@ export default function Roam() {
     setNative(false);
   }
   function notify(title, body) {
-    tell(title + " · " + body);
+    const privateBody = "Open Roam to view an update.";
+    if (!document.hidden) tell(title + " · " + body);
     if (window.Notification?.permission === "granted") {
       try {
-        new Notification(title, { body, icon: "/icon.png" });
+        new Notification("Roam", {
+          body: privateBody,
+          icon: "/icon.png",
+          tag: "roam-update",
+        });
       } catch {
         navigator.serviceWorker?.ready.then((r) =>
-          r.showNotification(title, { body, icon: "/icon.png" }),
+          r.showNotification("Roam", {
+            body: privateBody,
+            icon: "/icon.png",
+            tag: "roam-update",
+          }),
         );
       }
     }
@@ -325,6 +494,7 @@ export default function Roam() {
     }
   }
   function switchMode(live) {
+    offlineMaps();
     if (!live) {
       device.reset();
       localStorage.roamGPS = "0";
@@ -366,6 +536,7 @@ export default function Roam() {
         return;
       }
       if (r.signin) {
+        if (r.locked) setAuthError("Log in to unlock your encrypted account.");
         show("auth");
         return;
       }
@@ -379,7 +550,14 @@ export default function Roam() {
       if (localStorage.roamMode !== "demo") {
         setDemo(false);
         localStorage.roamMode = "live";
-        if (live && localStorage.roamGPS === "1")
+        if (
+          live &&
+          !queuedStop.current &&
+          !r.me.ghost &&
+          localStorage.roamGPS === "1" &&
+          r.me.expires > Date.now() &&
+          sessionStorage.roamShare
+        )
           navigator.permissions
             ?.query({ name: "geolocation" })
             .then((result) => {
@@ -392,6 +570,7 @@ export default function Roam() {
         ? JSON.parse(sessionStorage.roamShare)
         : null;
       if (
+        !queuedStop.current &&
         key?.id &&
         key.id === r?.me?.id &&
         r.me.expires > Date.now() &&
@@ -421,6 +600,18 @@ export default function Roam() {
     const online = () => {
       refreshIfNeeded();
     };
+    const signedOut = (event) => {
+      if (event.key === "roamSignedOut" && activeId.current) {
+        order.current++;
+        forgetDevice();
+        setState(none);
+        setDemo(true);
+        show("auth");
+        signedIn.current = false;
+        client.clear();
+      }
+    };
+    window.addEventListener("storage", signedOut);
     const key = (e) => {
       if (e.key === "Escape" && !lock.current) close();
     };
@@ -429,6 +620,7 @@ export default function Roam() {
     return () => {
       clearInterval(timer);
       clearInterval(clock);
+      window.removeEventListener("storage", signedOut);
       window.removeEventListener("keydown", key);
       document.removeEventListener("visibilitychange", online);
     };
@@ -437,7 +629,7 @@ export default function Roam() {
     if (device.fix) localStorage.roamGPS = "1";
   }, [device.fix]);
   useEffect(() => {
-    if (!session || demo || !state.me) return;
+    if (!session || demo || !state.me || queuedStop.current) return;
     if (!sharing || me.ghost || session.expires !== me.expires) {
       clearTrack();
       return;
@@ -451,6 +643,7 @@ export default function Roam() {
       return;
     const fix = device.fix;
     const id = setTimeout(async () => {
+      if (queuedStop.current) return;
       lastSent.current = fix.t;
       try {
         const d = await request({ op: "fix", session: session.session, fix });
@@ -508,6 +701,10 @@ export default function Roam() {
   }, [screen]);
   async function run(op, args = {}, after, success) {
     if (lock.current) return;
+    if (op === "share" && queuedStop.current) {
+      tell("Waiting for Roam to confirm that sharing has stopped.");
+      return;
+    }
     lock.current = true;
     wait(true);
     order.current++;
@@ -527,6 +724,7 @@ export default function Roam() {
           throw Error(
             "Share created. Reconnect to confirm and send a fresh position.",
           );
+        if (queuedStop.current) return;
         sessionStorage.roamShare = JSON.stringify(sess);
         lastSent.current = 0;
         setSession(sess);
@@ -579,17 +777,75 @@ export default function Roam() {
       show("share");
     });
   }
+  // Stop publishing immediately. A failed revocation must remain visible and
+  // retry after reconnect or reload, without resuming the old sharing session.
   function stop(ghost = false) {
+    if (ghost && me.ghost && !queuedStop.current) {
+      run(
+        "ghost",
+        { value: false },
+        undefined,
+        "Ghost mode off. Sharing stays off.",
+      );
+      return;
+    }
+    const op = ghost || queuedStop.current === "ghost" ? "ghost" : "stop";
+    if (op === "ghost") {
+      isolate(true);
+      offlineMaps();
+      device.reset();
+      localStorage.roamGPS = "0";
+    }
     clearTrack();
-    run(
-      ghost ? "ghost" : "stop",
-      ghost ? { value: !me.ghost } : {},
-      undefined,
-      ghost && !me.ghost
-        ? "Ghost mode on. All shares stopped."
-        : "Location sharing is off.",
-    );
+    queuedStop.current = op;
+    setPendingStop(op);
+    localStorage.setItem("stop-" + me.id, op);
+    close();
   }
+  useEffect(() => {
+    const owner = state.me?.id;
+    if (!pendingStop || !owner) return;
+    let cancelled = false;
+    async function retry() {
+      if (
+        cancelled ||
+        !navigator.onLine ||
+        lock.current ||
+        activeId.current !== owner ||
+        queuedStop.current !== pendingStop
+      )
+        return;
+      const result = await run(
+        pendingStop,
+        pendingStop === "ghost" ? { value: true } : {},
+        () => {},
+      );
+      if (
+        !result?.me ||
+        cancelled ||
+        activeId.current !== owner ||
+        queuedStop.current !== pendingStop
+      )
+        return;
+      localStorage.removeItem("stop-" + owner);
+      queuedStop.current = "";
+      setPendingStop("");
+      isolate(false);
+      tell(
+        pendingStop === "ghost"
+          ? "Ghost mode on. All shares stopped."
+          : "Location sharing is off.",
+      );
+    }
+    retry();
+    const timer = setInterval(retry, 5000);
+    window.addEventListener("online", retry);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      window.removeEventListener("online", retry);
+    };
+  }, [pendingStop, state.me?.id]);
   function pick(p) {
     close();
     setRoute(null);
@@ -615,7 +871,9 @@ export default function Roam() {
     setRoute(null);
     setPoint(null);
     routeSeq.current++;
-    if (f.fix) center({ ...f.fix });
+    const latest = friends.find((v) => v.id === f.id);
+    if (latest?.fix)
+      center({ ...latest.fix, friendId: latest.id, until: latest.until });
   }
   function saveItem(kind, p) {
     const data = kind === "place" ? p || self : p;
@@ -648,6 +906,7 @@ export default function Roam() {
   function sos() {
     gated(() => {
       choose(me.trusted);
+      includePosition(false);
       show("sos");
     });
   }
@@ -697,15 +956,21 @@ export default function Roam() {
         setResults(matches);
         return;
       }
-      const res = await fetch(
-        "https://photon.komoot.io/api/?limit=6&q=" +
-          encodeURIComponent(q) +
-          (self && !demo ? "&lat=" + self.lat + "&lon=" + self.lon : ""),
-        { signal: AbortSignal.timeout(9000) },
+      if (privateMode) {
+        tell("Ghost mode keeps searches on your device.");
+        return;
+      }
+      if (
+        !window.confirm(
+          "Send this search to Photon? Your GPS coordinates stay on this device for this search.",
+        )
+      )
+        return;
+      const res = await outside(
+        "https://photon.komoot.io/api/?limit=6&q=" + encodeURIComponent(q),
       );
-      if (!res.ok) throw Error();
       setResults(
-        (await res.json()).features.map((f) => {
+        res.features.map((f) => {
           const p = f.properties;
           return {
             name: p.name || p.street || p.city || "Place",
@@ -744,17 +1009,23 @@ export default function Roam() {
     setRoute(dest);
     show("route");
     center({ ...to, all: [to, self] });
-    if (demo) return;
+    if (
+      demo ||
+      privateMode ||
+      !window.confirm(
+        "Share your position and the destination with routing.openstreetmap.de for walking directions? Cancel to keep the local estimate.",
+      )
+    )
+      return;
     try {
-      const r = await fetch(
+      const r = await outside(
         "https://routing.openstreetmap.de/routed-foot/route/v1/driving/" +
           [self.lon, self.lat].join(",") +
           ";" +
           [to.lon, to.lat].join(",") +
           "?overview=full&geometries=geojson&steps=true",
-        { signal: AbortSignal.timeout(10000) },
       );
-      const j = (await r.json()).routes[0];
+      const j = r.routes[0];
       if (routeSeq.current === serial)
         setRoute({
           ...dest,
@@ -962,7 +1233,12 @@ export default function Roam() {
               {live ? "Activity is estimated." : "Last known reading only."}
             </p>
             {!f.self && (
-              <button className="primary" onClick={() => navigate(p, f.name)}>
+              <button
+                className="primary"
+                onClick={() =>
+                  navigate({ ...p, friendId: f.id, until: f.until }, f.name)
+                }
+              >
                 <Navigation />
                 Walk to {f.name.split(" ")[0]}
               </button>
@@ -991,6 +1267,7 @@ export default function Roam() {
                 onClick={() => {
                   device.reset();
                   localStorage.roamGPS = "0";
+                  offlineMaps();
                   if (sharing) stop();
                   else close();
                 }}
@@ -1177,10 +1454,20 @@ export default function Roam() {
               "Enable notifications",
               Bell,
               notifications,
-              "While Roam is running",
+              "Private previews hide names, locations and messages",
             )}
             {control("Safety & check-ins", ShieldCheck, safety)}
             {control("Sharing & privacy", Ghost, () => sharingBox())}
+            {control(
+              "Map privacy",
+              Shield,
+              () => show("mapPrivacy"),
+              privateMode
+                ? "Ghost mode"
+                : onlineMap
+                  ? "Online map enabled"
+                  : "Private map",
+            )}
             {control("My profile", UserRound, account)}
             {!sharing &&
               control(
@@ -1196,6 +1483,9 @@ export default function Roam() {
                   device.reset();
                   try {
                     await request({ op: "logout" });
+                    localStorage.removeItem("stop-" + activeId.current);
+                    forgetDevice();
+                    localStorage.roamSignedOut = String(Date.now());
                     location.reload();
                   } catch {
                     tell("Sign-out failed. Retry when online.");
@@ -1206,12 +1496,125 @@ export default function Roam() {
                 Sign out
               </button>
             )}
+            {!demo &&
+              me.id &&
+              control("Delete account", Trash2, () => {
+                delError("");
+                show("delete");
+              })}
             <p>
-              Friends only see locations you share. Live maps and nearby labels
-              use OpenFreeMap and Photon. Requests may include coordinates.
-              Navigation uses external routing. Mobile browsers may pause
-              tracking when locked or minimised.
+              New messages, locations and saved places are encrypted on your
+              device. Roam can see profiles, connections, alert types,
+              recipients and times. Older chats are upgraded as both people log
+              in.
             </p>
+          </>
+        );
+      case "mapPrivacy":
+        return (
+          <>
+            <h2>Map privacy</h2>
+            <p>
+              Private map shows positions on a local grid. Online map services
+              are off each time you open Roam.
+            </p>
+            {privateMode ? (
+              <p>
+                Ghost mode blocks online maps, address lookups and directions.
+                Turning it off leaves these services off.
+              </p>
+            ) : (
+              <>
+                <h3>Online map</h3>
+                <p>
+                  OpenFreeMap or OpenStreetMap receives your IP address and the
+                  area you view, which may include friends and saved places.
+                </p>
+                <button
+                  className={onlineMap ? "soft" : "primary"}
+                  onClick={() => {
+                    setOnlineMap(!onlineMap);
+                    close();
+                  }}
+                >
+                  <MapIcon />
+                  {onlineMap
+                    ? "Use private map"
+                    : "Allow online map for this visit"}
+                </button>
+                <h3>Building names</h3>
+                <p>
+                  When enabled, Photon receives your precise coordinates to find
+                  a nearby building. This is optional even with an online map.
+                </p>
+                <button
+                  className="soft"
+                  onClick={() => {
+                    if (labels) device.stopLabels();
+                    setLabels(!labels);
+                    close();
+                  }}
+                >
+                  <MapPinned />
+                  {labels
+                    ? "Stop building lookups"
+                    : "Allow building lookups for this visit"}
+                </button>
+              </>
+            )}
+            <p>
+              Search and directions ask separately before sending data. Turning
+              a service off cannot retract requests already sent.
+            </p>
+          </>
+        );
+      case "delete":
+        return (
+          <>
+            <h2>Delete account</h2>
+            <p>
+              This permanently removes @{me.handle}, your profile, sessions,
+              places, groups, sharing permissions, check-ins and conversations
+              from Roam for everyone involved. Copies others saved separately
+              cannot be recalled.
+            </p>
+            <form onSubmit={erase}>
+              <label>
+                Current password
+                <input
+                  type="password"
+                  name="password"
+                  required
+                  autoComplete="current-password"
+                  maxLength={128}
+                />
+              </label>
+              <label>
+                Type DELETE to confirm
+                <input
+                  name="confirm"
+                  autoComplete="off"
+                  required
+                  pattern="DELETE"
+                />
+              </label>
+              {deleting && (
+                <div role="alert" className="account-error">
+                  {deleting}
+                </div>
+              )}
+              <button className="danger" disabled={busy}>
+                <Trash2 />
+                {busy ? "Deleting…" : "Permanently delete account"}
+              </button>
+            </form>
+            <button
+              className="soft"
+              disabled={busy}
+              onClick={() => show("settings")}
+            >
+              Cancel
+            </button>
           </>
         );
       case "add":
@@ -1340,8 +1743,36 @@ export default function Roam() {
             )}
             <p>
               Removing a friend ends both directions of sharing and deletes this
-              chat.
+              chat. Reconnecting will not restore trusted contacts, group
+              membership or place alerts.
             </p>
+            {friend?.code && (
+              <>
+                <h3>Encryption code</h3>
+                <p>
+                  Compare this code in person. It should match on both devices.
+                </p>
+                <code>{friend.code}</code>
+              </>
+            )}
+            <button
+              className="soft"
+              onClick={() => {
+                if (
+                  confirm(
+                    "Clear this conversation from both accounts? Scheduled check-ins stay active.",
+                  )
+                )
+                  run(
+                    "clearChat",
+                    { to: selected },
+                    undefined,
+                    "Conversation cleared.",
+                  );
+              }}
+            >
+              Clear conversation
+            </button>
             <button
               className="danger"
               onClick={() =>
@@ -1379,6 +1810,23 @@ export default function Roam() {
               () => stop(true),
               hidden ? "On · tap to turn off" : "Off · tap to stop all shares",
             )}
+            {control(
+              "Map privacy",
+              Shield,
+              () => show("mapPrivacy"),
+              privateMode
+                ? "Online services blocked"
+                : "Manage online services",
+            )}
+            <button
+              className="soft"
+              disabled={busy}
+              onClick={() =>
+                run("revokeSos", {}, undefined, "SOS locations removed.")
+              }
+            >
+              Remove all my SOS locations
+            </button>
             <h3>Share with</h3>
             {selector()}
             {me.groups?.length > 0 && (
@@ -1427,7 +1875,7 @@ export default function Roam() {
                 onClick={() =>
                   run(
                     "share",
-                    { minutes: duration, members },
+                    { minutes: duration, members, leaveGhost: !!hidden },
                     undefined,
                     "Sharing enabled for selected friends.",
                   )
@@ -1506,6 +1954,11 @@ export default function Roam() {
               <Face a={friend?.avatar} size={42} />
               <h2>{friend?.name}</h2>
             </div>
+            <small>
+              {friend?.pub
+                ? "New messages are end-to-end encrypted."
+                : "Your friend needs to sign in to enable encrypted messages."}
+            </small>
             <div className="log" ref={scroller}>
               {events
                 .filter((e) => e.sender === selected || e.receiver === selected)
@@ -1516,6 +1969,9 @@ export default function Roam() {
                     className={"msg " + (e.sender === me.id ? "mine" : "")}
                   >
                     {e.body.text}
+                    {e.body.legacy && (
+                      <small>Older message · encryption pending</small>
+                    )}
                     {e.body.fix && (
                       <button
                         onClick={() =>
@@ -1634,12 +2090,25 @@ export default function Roam() {
             {screen === "sos" ? (
               <>
                 <p>
-                  {active(myPin, now)
-                    ? "This sends a one-time location (±" +
-                      Math.ceil(self.acc) +
-                      " m), even in ghost mode. It remains in the chat."
-                    : "No fresh position. You can send an alert without a location."}
+                  Location is optional. Encrypted SOS pins expire after one
+                  hour. You can remove them sooner in Sharing &amp; privacy.
                 </p>
+                {active(myPin, now) && (
+                  <button
+                    className="soft"
+                    aria-pressed={sosPosition}
+                    onClick={() => includePosition(!sosPosition)}
+                  >
+                    {sosPosition ? <Check /> : <MapPin />}
+                    {sosPosition
+                      ? "Location included · tap to remove"
+                      : "Include my location"}{" "}
+                    (±{Math.ceil(self.acc)} m)
+                  </button>
+                )}
+                {sosPosition && hidden && (
+                  <p>This one-time location will be sent even in Ghost mode.</p>
+                )}
                 {!active(myPin, now) && (
                   <button className="soft" onClick={device.locate}>
                     <LocateFixed />
@@ -1649,19 +2118,23 @@ export default function Roam() {
                 <button
                   className="danger"
                   disabled={busy || !members.length}
-                  onClick={async () => {
-                    if (await run("trusted", { members }, () => {}))
-                      await run(
-                        "sos",
-                        { fix: active(myPin, now) ? self : null },
-                        undefined,
-                        "SOS saved to trusted contacts’ inboxes.",
-                      );
-                  }}
+                  onClick={() =>
+                    run(
+                      "sos",
+                      {
+                        members,
+                        fix: sosPosition && active(myPin, now) ? self : null,
+                      },
+                      undefined,
+                      "SOS saved to trusted contacts’ inboxes.",
+                    )
+                  }
                 >
                   <ShieldAlert />
                   Send SOS{" "}
-                  {active(myPin, now) ? "with location" : "without location"}
+                  {sosPosition && active(myPin, now)
+                    ? "with location"
+                    : "without location"}
                 </button>
               </>
             ) : (
@@ -1904,8 +2377,16 @@ export default function Roam() {
                 <button className="primary" onClick={useLocation}>
                   Use my location for real directions
                 </button>
+              ) : privateMode ? (
+                <p>External directions are off in Ghost mode.</p>
               ) : (
                 <a
+                  onClick={(e) => {
+                    if (
+                      !window.confirm("Send this destination to Google Maps?")
+                    )
+                      e.preventDefault();
+                  }}
                   className="primary"
                   target="_blank"
                   rel="noreferrer"
@@ -2206,6 +2687,7 @@ export default function Roam() {
           {...{
             demo,
             pins,
+            online: onlineMap && !privateMode,
             now,
             focus,
             onPin: openPin,
@@ -2219,6 +2701,44 @@ export default function Roam() {
             targets: center,
           }}
         />
+        {!demo &&
+          !pins.length &&
+          !onlineMap &&
+          !point &&
+          !privateMode &&
+          !focus &&
+          !screen &&
+          !query && (
+            <div className="private-intro pop">
+              <div className="privacy-icon">
+                <ShieldCheck size={30} />
+              </div>
+              <h2>Your map starts private</h2>
+              <p>
+                Find yourself on a local grid. You choose when to load streets
+                and who sees your pin.
+              </p>
+              <button className="primary" onClick={useLocation}>
+                <LocateFixed />
+                {device.pending ? "Locating…" : "Use my location"}
+              </button>
+              <button className="line blue" onClick={() => show("mapPrivacy")}>
+                Choose map services
+                <ChevronRight size={16} />
+              </button>
+            </div>
+          )}
+        {!demo && !onlineMap && (
+          <button
+            className="private-map-btn"
+            onClick={() => show("mapPrivacy")}
+          >
+            <ShieldCheck size={17} />
+            {privateMode
+              ? "Private map · Ghost mode"
+              : "Private map · Show streets"}
+          </button>
+        )}
         <div className="mobileHeader">
           {header}
           <button
@@ -2307,6 +2827,7 @@ export default function Roam() {
             className={"ghost " + (hidden ? "enabled" : "")}
             onClick={() => {
               if (demo) {
+                offlineMaps();
                 setGhost(!ghost);
                 tell(
                   !ghost
@@ -2326,7 +2847,13 @@ export default function Roam() {
             SOS
           </button>
         </div>
-        {!demo && syncError && (
+        {!demo && pendingStop && (
+          <div className="lost">
+            Updates paused. Your last pin may be visible until the server
+            confirms.
+          </div>
+        )}
+        {!demo && !pendingStop && syncError && (
           <div className="lost">
             <WifiOff size={16} />
             Sync unavailable · positions may be outdated
