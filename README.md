@@ -1,11 +1,11 @@
 # Roam · Friend Finder
 
-A device-location web app for small, private circles. The opening illustration uses fictional people and places. Tap **Use my location** to switch to OpenStreetMap. The initial city view is only a starting point. There is no live “You” pin until the browser returns a position.
+A device-location web app for small, private circles. Start with **Log in** or **Create account**. The optional sample map uses fictional people and places. Tap **Use my location** to center the real map on your device. The initial city view is only a starting point. There is no live “You” pin until the browser returns a position.
 
 ## Two-device walkthrough
 
 1. Open the same production URL on a phone and a laptop, or use two separate browser profiles. Enable location in the operating system. Grant the browser permission on each device you want to locate.
-2. Select **Add friend**, choose **Create account**, and set up a name and avatar on each device. Use different accounts for different people.
+2. Choose **Create account** and set a username, password, and optional display name on each device. Edit your avatar in your profile. If signup was interrupted, retry with the same credentials or choose **Log in**. Use different accounts for different people.
 3. Copy your 10-character ID from **Add friend**. Have the other person find it or scan your QR code, then send a request. Accept it from the notification bell.
 4. Tap **Use my location** and then **Share location**. Select the recipient and duration. For two-way sharing each person does this independently. Only one device can publish the current share for an account.
 5. Tap a pin for details, chat or walking directions. Under **Places**, save a pin and select contacts for arrival and departure alerts. **Groups** are personal lists. **Ghost mode** ends all current shares. Turning it off does not restore them.
@@ -25,7 +25,7 @@ Use Node.js 24. Run `npm ci`, `npm test`, `npm run build`, then `npm start`. Vis
 
 ## Vercel
 
-Use the Other framework preset and the repository root. The build emits static assets in dist and serves /api/roam as a Node function. Connect a **private** Vercel Blob store to provide BLOB_READ_WRITE_TOKEN. Keep that token server-side. Production and preview use different snapshot paths. GET /api/roam?health=store checks storage access.
+Use the Other framework preset and the repository root. The build emits static assets in dist and serves /api/roam as a Node function. Connect a **private** Vercel Blob store to provide BLOB_READ_WRITE_TOKEN. Keep that token server-side. Production and preview use different snapshot paths. GET /api/roam?health=store checks read access. The production build tests signup, logout, login and session restoration using an isolated, temporary database. The build stops if the test fails.
 
 This build is designed for a small pilot. The function reads a private SQLite snapshot and uses conditional ETag writes with retries. It downloads the snapshot for each authenticated request. Check usage before wider adoption and migrate to a managed transactional database for sustained high traffic. Rate limits are per running instance. Review abuse controls and retention before inviting a large audience.
 

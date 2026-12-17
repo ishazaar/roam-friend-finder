@@ -1,4 +1,5 @@
 "use client";
+import Access from "./access";
 import React, { useState, useRef, useEffect } from "react";
 import {
   UsersRound,
@@ -151,7 +152,7 @@ export default function Roam() {
     [demo, setDemo] = useState(true),
     [now, setNow] = useState(0),
     [theme, setTheme] = useState(false),
-    [screen, show] = useState(""),
+    [screen, show] = useState("boot"),
     [message, say] = useState(""),
     [tab, setTab] = useState(0),
     [nearby, setNearby] = useState(false),
@@ -175,8 +176,7 @@ export default function Roam() {
     [duration, setDuration] = useState(60),
     [item, setItem] = useState(),
     [radius, setRadius] = useState(100),
-    [user, uname] = useState(""),
-    [password, pass] = useState(""),
+    [authError, setAuthError] = useState(""),
     [session, setSession] = useState(null),
     [lastRead, read] = useState(0),
     [localEvents, local] = useState([]),
@@ -250,7 +250,10 @@ export default function Roam() {
   const unread = alerts.filter((e) => e.at > lastRead).length + requests.length,
     sharing = !demo && me.expires > now && me.sharing.length > 0;
   const hidden = demo ? ghost : me.ghost;
+  const authOpen = screen === "auth" || screen === "signup";
   function close() {
+    if (authOpen && lock.current) return;
+    setAuthError("");
     show("");
     setOpen(false);
     setResults(null);
@@ -261,6 +264,7 @@ export default function Roam() {
     found(p);
   }
   function refresh(s) {
+    signedIn.current = !!s.me;
     setState(s);
     error(false);
     if (s.signin) {
@@ -286,6 +290,8 @@ export default function Roam() {
       }
     }
   }
+  const pollInFlight = useRef(false),
+    signedIn = useRef(false);
   async function poll() {
     const n = ++order.current;
     try {
@@ -348,21 +354,40 @@ export default function Roam() {
     setTheme(localStorage.roamDark === "1");
     read(Number(localStorage.roamRead) || 0);
     let live = localStorage.roamMode === "live";
-    if (live) setDemo(false);
+
     if ("serviceWorker" in navigator)
       navigator.serviceWorker.register("/sw.js").catch(() => {});
-    if (live && localStorage.roamGPS === "1")
-      navigator.permissions
-        ?.query({ name: "geolocation" })
-        .then((r) => {
-          if (r.state === "granted") device.locate();
-        })
-        .catch(() => {});
     poll().then((r) => {
-      if (r?.me && localStorage.roamMode !== "demo") {
-        setDemo(false);
-        if (!live) localStorage.roamMode = "live";
+      if (!r) {
+        setAuthError(
+          "Couldn’t restore your session. Check your connection, then log in again.",
+        );
+        show("auth");
+        return;
       }
+      if (r.signin) {
+        show("auth");
+        return;
+      }
+      if (!r.me) {
+        setDemo(false);
+        setName("");
+        setAvatar("0");
+        show("register");
+        return;
+      }
+      if (localStorage.roamMode !== "demo") {
+        setDemo(false);
+        localStorage.roamMode = "live";
+        if (live && localStorage.roamGPS === "1")
+          navigator.permissions
+            ?.query({ name: "geolocation" })
+            .then((result) => {
+              if (result.state === "granted") device.locate();
+            })
+            .catch(() => {});
+      }
+      show("");
       const key = sessionStorage.roamShare
         ? JSON.parse(sessionStorage.roamShare)
         : null;
@@ -374,15 +399,30 @@ export default function Roam() {
       )
         setSession(key);
     });
+    async function refreshIfNeeded() {
+      if (
+        document.hidden ||
+        lock.current ||
+        !signedIn.current ||
+        pollInFlight.current
+      )
+        return;
+      pollInFlight.current = true;
+      try {
+        await poll();
+      } finally {
+        pollInFlight.current = false;
+      }
+    }
     let clock = setInterval(() => setNow(Date.now()), 2000),
       timer = setInterval(() => {
-        if (!lock.current && !document.hidden) poll();
+        refreshIfNeeded();
       }, 5000);
     const online = () => {
-      if (!document.hidden) poll();
+      refreshIfNeeded();
     };
     const key = (e) => {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape" && !lock.current) close();
     };
     window.addEventListener("keydown", key);
     document.addEventListener("visibilitychange", online);
@@ -474,6 +514,7 @@ export default function Roam() {
     try {
       const r = await request({ op, ...args });
       if (r.signin) {
+        refresh(r);
         setAuth("local");
         show("auth");
         return;
@@ -495,11 +536,16 @@ export default function Roam() {
       if (success) tell(success);
       return r;
     } catch (e) {
-      tell(e.message);
+      if (["login", "signup", "register"].includes(op)) setAuthError(e.message);
+      else tell(e.message);
     } finally {
       wait(false);
       lock.current = false;
     }
+  }
+  function authTab(signup = false) {
+    setAuthError("");
+    show(signup ? "signup" : "auth");
   }
   function account() {
     if (demo) switchMode(true);
@@ -507,7 +553,7 @@ export default function Roam() {
     setName(state.me?.name || "");
     setCode("");
     found(null);
-    if (auth || (!state.me && !state.local)) {
+    if (auth || state.signin || (!state.me && !state.local)) {
       setAuth("local");
       show("auth");
     } else show(state.me ? "profile" : "register");
@@ -994,68 +1040,43 @@ export default function Roam() {
   }
   function body() {
     switch (screen) {
+      case "boot":
+        return (
+          <div className="access-brand">
+            <img src="/favicon.svg" alt="" />
+            Roam
+          </div>
+        );
       case "auth":
       case "signup":
         return (
-          <>
-            <h2>{screen === "signup" ? "Create account" : "Welcome back"}</h2>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                run(
-                  screen === "signup" ? "signup" : "login",
-                  { user, password },
-                  (r) => {
-                    pass("");
-                    setAuth("");
-                    refresh(r);
-                    if (r.me) close();
-                    else {
-                      setName("");
-                      setAvatar("0");
-                      show("register");
-                    }
-                  },
-                );
-              }}
-            >
-              <label>
-                Username
-                <input
-                  required
-                  autoComplete="username"
-                  value={user}
-                  onChange={(e) => uname(e.target.value)}
-                  pattern="[a-zA-Z0-9_]{3,30}"
-                  placeholder="3–30 letters, numbers or _"
-                />
-              </label>
-              <label>
-                Password
-                <input
-                  type="password"
-                  required
-                  minLength={10}
-                  maxLength={128}
-                  value={password}
-                  autoComplete={
-                    screen === "signup" ? "new-password" : "current-password"
-                  }
-                  onChange={(e) => pass(e.target.value)}
-                  placeholder="At least 10 characters"
-                />
-              </label>
-              <button className="primary" disabled={busy}>
-                {screen === "signup" ? "Register" : "Log in"}
-              </button>
-            </form>
-            <button
-              className="soft"
-              onClick={() => show(screen === "signup" ? "auth" : "signup")}
-            >
-              {screen === "signup" ? "I have an account" : "Create account"}
-            </button>
-          </>
+          <Access
+            signup={screen === "signup"}
+            onTab={authTab}
+            busy={busy}
+            error={authError}
+            onClear={() => setAuthError("")}
+            onSubmit={(values) => {
+              setAuthError("");
+              run(screen === "signup" ? "signup" : "login", values, (r) => {
+                setAuth("");
+                refresh(r);
+                seen.current = null;
+                setName(r.me?.name || "");
+                setAvatar(r.me?.avatar || "0");
+                switchMode(true);
+                if (!r.me) show("register");
+                else {
+                  show("");
+                  tell(
+                    r.created
+                      ? "Welcome to Roam, " + r.me.name + "!"
+                      : "Welcome back, " + r.me.name + "!",
+                  );
+                }
+              });
+            }}
+          />
         );
       case "register":
       case "profile":
@@ -1119,9 +1140,14 @@ export default function Roam() {
                 />
               </label>
               <button className="primary" disabled={busy}>
-                {me.id ? "Save profile" : "Continue"}
+                {busy ? "Saving…" : me.id ? "Save profile" : "Continue"}
               </button>
             </form>
+            {authError && (
+              <div role="alert" className="account-error">
+                {authError}
+              </div>
+            )}
             {me.id && (
               <>
                 {control("My friend ID", QrCode, add, me.id)}
@@ -1953,6 +1979,11 @@ export default function Roam() {
         <img src="/favicon.svg" alt="" />
         Roam
       </button>
+      {!state.me && (
+        <button className="access-login" onClick={() => authTab()}>
+          Log in
+        </button>
+      )}
       <IconButton
         title="Messages"
         icon={MessageCircle}
@@ -2142,7 +2173,11 @@ export default function Roam() {
             <Face a={me.avatar} size={44} />
             <span className="who">
               <b>
-                {demo ? "My profile" : me.id ? me.name : "Sign in or register"}
+                {!state.me
+                  ? "Log in or create account"
+                  : demo
+                    ? "My profile"
+                    : me.name}
               </b>
               <small>
                 <i className={sharing ? "online" : "off"} />
@@ -2338,15 +2373,27 @@ export default function Roam() {
         )}
       </section>
       {screen && (
-        <div className="veil" onClick={close}>
+        <div
+          className={
+            "veil " + (authOpen || screen === "boot" ? "access-veil" : "")
+          }
+          onClick={() => {
+            if (screen !== "boot") close();
+          }}
+        >
           <div
-            className="dialog pop"
+            className={
+              "dialog pop " +
+              (authOpen || screen === "boot" ? "access-dialog" : "")
+            }
             role="dialog"
             aria-modal="true"
             aria-label={screen}
             onClick={(e) => e.stopPropagation()}
           >
-            <IconButton title="Close" cls="close" icon={X} onClick={close} />
+            {screen !== "boot" && (!authOpen || !busy) && (
+              <IconButton title="Close" cls="close" icon={X} onClick={close} />
+            )}
             {screen === "filter" ? (
               <>
                 <h2>Filter friends</h2>
@@ -2385,6 +2432,16 @@ export default function Roam() {
               </>
             ) : (
               content
+            )}
+            {authOpen && (
+              <button
+                type="button"
+                className="sample-access"
+                disabled={busy}
+                onClick={() => switchMode(false)}
+              >
+                Explore sample map
+              </button>
             )}
           </div>
         </div>

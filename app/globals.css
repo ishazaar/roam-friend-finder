@@ -1628,3 +1628,173 @@ video {
 .canvas .leaflet-control-attribution a {
   font-size: 11px;
 }
+.access-login {
+  font-size: 0.86rem;
+  color: var(--blue);
+  font-weight: 760;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--pale);
+  white-space: nowrap;
+}
+.access-veil {
+  background:
+    linear-gradient(#192f503a, #12234b50),
+    url(/assets/town.webp) center 48% / cover;
+  place-items: center;
+  padding: 16px;
+  isolation: isolate;
+}
+.access-veil::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #162c5412;
+  backdrop-filter: blur(2.5px);
+  z-index: -1;
+}
+.access-dialog {
+  padding: 28px 32px 24px;
+  gap: 19px;
+  border-radius: 28px;
+  width: min(426px, 100%);
+  max-height: calc(100dvh - 32px);
+  box-shadow:
+    0 12px 65px #1c285338,
+    0 2px 10px #1d31511f;
+}
+.access-brand {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  font-size: 1.74rem;
+  letter-spacing: -0.065em;
+  font-weight: 800;
+  gap: 5px;
+}
+.access-brand img {
+  width: 37px;
+  height: 40px;
+}
+.access-heading {
+  text-align: center;
+  display: grid;
+  gap: 6px;
+}
+.access-heading h2 {
+  font-size: 1.55rem;
+  letter-spacing: -0.048em;
+}
+.access-heading p {
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+.access-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 4px;
+  gap: 4px;
+  border-radius: 15px;
+  background: var(--light);
+}
+.access-tabs button {
+  font-size: 0.89rem;
+  font-weight: 700;
+  padding: 11px 4px;
+  color: var(--sub);
+  border-radius: 12px;
+}
+.access-tabs button[aria-pressed="true"] {
+  background: var(--bg);
+  box-shadow: 0 1px 5px #1e34651e;
+  color: var(--blue);
+}
+.access-dialog .access-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  color: var(--sub);
+}
+.access-field > svg {
+  position: absolute;
+  left: 14px;
+  pointer-events: none;
+}
+.access-field button {
+  position: absolute;
+  right: 5px;
+  border-radius: 8px;
+  padding: 10px;
+  display: grid;
+  place-items: center;
+}
+.access-dialog label:not(.upload) {
+  color: var(--ink);
+  font-size: 0.868rem;
+  letter-spacing: -0.015em;
+}
+.access-dialog .access-field input:not([hidden]) {
+  padding: 13px 41px;
+  font-weight: 500;
+  font-size: 1rem;
+  height: 47px;
+  background: var(--bg);
+  border: 1.5px solid var(--line);
+}
+.access-dialog .access-field input::placeholder {
+  font-size: 0.88rem;
+  color: var(--sub);
+}
+.access-dialog .pass-field {
+  display: grid;
+  gap: 8px;
+}
+.access-dialog .primary {
+  min-height: 48px;
+  margin-top: 4px;
+  border-radius: 14px;
+}
+.sample-access {
+  color: var(--sub);
+  font-size: 0.856rem;
+  font-weight: 670;
+}
+.account-error {
+  background: #fff0ed;
+  border-radius: 11px;
+  color: #a32628;
+  padding: 11px 13px;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  font-weight: 630;
+}
+.spin {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (max-width: 480px) {
+  .access-dialog {
+    padding: 22px 20px 20px;
+    gap: 16px;
+    border-radius: 23px;
+  }
+  .access-heading h2 {
+    font-size: 1.42rem;
+  }
+  .access-veil {
+    padding: 12px;
+  }
+  .access-login {
+    font-size: 0.795rem;
+    padding: 8px 10px;
+  }
+}
+@media (max-width: 375px) {
+  .mobileHeader header .icon[title="Messages"] {
+    display: none;
+  }
+}

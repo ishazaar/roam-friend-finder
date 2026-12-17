@@ -170,16 +170,42 @@ export function useDevice(tell, center) {
   return { fix, locate, reset, tracking, pending };
 }
 export async function request(x) {
-  const res = await fetch("/api/roam", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(x),
-    cache: "no-store",
-    signal: AbortSignal.timeout(12000),
-  });
-  const data = await res.json();
-  if (!res.ok && !data.signin) throw Error(data.error || "Connection failed.");
-  return data;
+  const signing = x.op === "signup" || x.op === "login";
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    signing || x.op === "register" ? 28000 : 23000,
+  );
+  try {
+    const res = await fetch("/api/roam", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(x),
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => null);
+    if (!data || (!res.ok && !data.signin))
+      throw new Error(
+        data?.error || "Roam couldn’t connect. Please try again.",
+      );
+    return data;
+  } catch (e) {
+    if (controller.signal.aborted || e.name === "TimeoutError")
+      throw new Error(
+        signing
+          ? "The server took too long. Try again with the same username and password."
+          : "The server took too long. Check your connection and retry.",
+      );
+    if (e instanceof TypeError)
+      throw new Error(
+        "Can’t reach Roam. Check your internet connection and try again.",
+      );
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 export function picture(file, onDone, err) {
   if (!file) return;

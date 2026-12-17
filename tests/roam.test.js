@@ -175,3 +175,76 @@ test("movement, units and jitter suppression", () => {
   );
   assert.equal(smooth({ ...loc, speed: null }, null).activity, "Unknown");
 });
+
+test("signup creates profile and session in one write, and a lost response is recoverable", async () => {
+  const db = database();
+  let writes = 0;
+  const send = (input, cookie) =>
+    dispatch(input, cookie, (write, fn) => {
+      if (write) writes++;
+      return fn(db);
+    });
+  const creds = {
+    op: "signup",
+    user: "  New_Person ",
+    password: crypto.randomUUID(),
+    name: "Maya",
+  };
+  const original = await send(creds);
+  assert.equal(writes, 1);
+  assert.equal(original.me.name, "Maya");
+  assert.ok(original.created);
+  assert.ok(original.newCookie);
+  const retried = await send({
+    ...creds,
+    user: "new_person",
+    name: "Should not replace",
+  });
+  assert.equal(retried.me.id, original.me.id);
+  assert.equal(retried.me.name, "Maya");
+  assert.equal(retried.created, false);
+  assert.notEqual(original.newCookie, retried.newCookie);
+  assert.equal(
+    (await send({ op: "state" }, retried.newCookie)).me.id,
+    original.me.id,
+  );
+  await assert.rejects(
+    send({ ...creds, password: crypto.randomUUID() }),
+    InputError,
+  );
+  assert.equal(db.raw.prepare("select count(*) n from users").get().n, 1);
+  assert.equal(db.raw.prepare("select count(*) n from people").get().n, 1);
+  assert.equal(db.raw.prepare("select count(*) n from sessions").get().n, 2);
+  db.raw.close();
+});
+test("old credential-only accounts recover their profile at login", async () => {
+  const db = database(),
+    send = (input) => dispatch(input, null, (_, fn) => fn(db));
+  const creds = { user: "old_user", password: crypto.randomUUID() };
+  await send({ ...creds, op: "signup" });
+  db.raw.exec("DELETE FROM people");
+  const old = await send({ ...creds, op: "login" });
+  assert.equal(old.me.name, creds.user);
+  assert.equal(old.created, false);
+  assert.equal(db.raw.prepare("select count(*) n from users").get().n, 1);
+  db.raw.close();
+});
+test("invalid signup profile rolls back the entire registration", async () => {
+  const db = database();
+  await assert.rejects(
+    dispatch(
+      {
+        op: "signup",
+        user: "person1",
+        password: crypto.randomUUID(),
+        name: "X".repeat(31),
+      },
+      null,
+      (_, fn) => fn(db),
+    ),
+    InputError,
+  );
+  assert.equal(db.raw.prepare("select count(*) n from users").get().n, 0);
+  assert.equal(db.raw.prepare("select count(*) n from sessions").get().n, 0);
+  db.raw.close();
+});

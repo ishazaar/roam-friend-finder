@@ -24,3 +24,7 @@ await build({
   define: { "process.env.NODE_ENV": '"production"' },
   outfile: "dist/app.js",
 });
+
+// Fail before promotion if this release cannot create and restore a session.
+if (process.env.VERCEL_ENV === "production")
+  await import("./checks/accounts.js");
