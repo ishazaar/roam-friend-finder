@@ -1,0 +1,13 @@
+node_modules/
+.vercel/
+.env*
+!.env.example
+*.sqlite*
+*.db*
+*.pem
+*.key
+dist/
+.DS_Store
+.gradle/
+local.properties
+build/
