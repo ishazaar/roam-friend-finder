@@ -137,7 +137,7 @@ test("snapshot storage resolves simultaneous edits without overwriting one anoth
         : null,
     put: async (_, data, o) => {
       if (
-        (bytes && !o.allowOverwrite) ||
+        (bytes && o.allowOverwrite === false) ||
         (bytes && o.ifMatch !== String(version))
       )
         throw new Conflict();
@@ -247,4 +247,45 @@ test("invalid signup profile rolls back the entire registration", async () => {
   assert.equal(db.raw.prepare("select count(*) n from users").get().n, 0);
   assert.equal(db.raw.prepare("select count(*) n from sessions").get().n, 0);
   db.raw.close();
+});
+
+test("conditional writes use the origin ETag, not the download response", async () => {
+  let bytes,
+    version = 0,
+    conflicts = 0;
+  class NotFound extends Error {}
+  class Conflict extends Error {}
+  const origin = {
+    BlobNotFoundError: NotFound,
+    BlobPreconditionFailedError: Conflict,
+    head: async () => {
+      if (!bytes) throw new NotFound();
+      return { etag: "origin-" + version };
+    },
+    get: async () =>
+      bytes
+        ? {
+            statusCode: 200,
+            stream: bytes,
+            blob: { etag: "download-" + version },
+          }
+        : null,
+    put: async (_, next, options) => {
+      if (bytes && options.ifMatch !== "origin-" + version) {
+        conflicts++;
+        throw new Conflict();
+      }
+      bytes = next;
+      version++;
+    },
+  };
+  const send = (input, cookie) =>
+    dispatch(input, cookie, (w, fn) => withStore(w, fn, origin));
+  const credentials = { user: "qa_user", password: crypto.randomUUID() };
+  const a = await send({ op: "signup", ...credentials });
+  await send({ op: "logout" }, a.newCookie);
+  const b = await send({ op: "login", ...credentials });
+  assert.equal(a.me.id, b.me.id);
+  assert.equal(conflicts, 0);
+  assert.equal(version, 3);
 });

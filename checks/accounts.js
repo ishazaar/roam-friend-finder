@@ -10,18 +10,34 @@ const path = "checks/" + randomUUID() + ".sqlite";
 const start = Date.now();
 const log = (...args) =>
   console.log("Account check", Date.now() - start, "ms", ...args);
-let written = false;
+let written = false,
+  savedVersion;
 const provider = {
   ...blob,
   get: async (_, options) => {
     const r = await blob.get(path, options);
-    log("read", r?.statusCode || 404, "version", Boolean(r?.blob?.etag));
+    log(
+      "read",
+      r?.statusCode || 404,
+      "matches write tag",
+      !!r && r.blob.etag === savedVersion,
+    );
     return r;
   },
-  head: async (_, options) => blob.head(path, options),
+  head: async (_, options) => {
+    const h = await blob.head(path, options);
+    log(
+      "metadata matches write tag",
+      h.etag === savedVersion,
+      "quoted",
+      h.etag?.startsWith('"'),
+    );
+    return h;
+  },
   put: async (_, data, options) => {
     const result = await blob.put(path, data, options);
     written = true;
+    savedVersion = result.etag;
     log("saved", Boolean(options.ifMatch));
     return result;
   },
